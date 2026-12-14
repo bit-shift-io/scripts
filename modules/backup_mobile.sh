@@ -3,12 +3,8 @@
 # USB is used when the phone answers over a USB network link, otherwise Wi-Fi.
 
 WIFI_HOST="${PHONE_WIFI_HOST:-GooglePixel5a}"
-PHONE_USER="root"
 PHONE_DIR="/home"
 DEFAULT_LOCAL_DIR="$HOME/backups/pixel5a-home"
-# Droidloom's own backup of Android's storage (a .tar.zst that keeps owners
-# and xattrs), written into the home folder so the sync carries it.
-ANDROID_BACKUP="/home/bronson/droidloom-backup.tar.zst"
 
 # Skip caches and build junk.
 RCLONE_FILTERS=(
@@ -62,20 +58,78 @@ else
 fi
 
 # rclone drives the system ssh, so ~/.ssh/config and your keys apply.
+read -p "Phone SSH user: " PHONE_USER
+[ -n "$PHONE_USER" ] || { echo "A phone SSH user is required."; exit 1; }
+
+# Droidloom's own backup of Android's storage (a .tar.zst that keeps owners
+# and xattrs), written into the user's home so the sync carries it.
+ANDROID_BACKUP="/home/$PHONE_USER/droidloom-backup.tar.zst"
 PHONE=":sftp,ssh='ssh $PHONE_USER@$HOST',known_hosts_file='$HOME/.ssh/known_hosts':$PHONE_DIR"
 
 read -p "Enter local backup path [$DEFAULT_LOCAL_DIR]: " INPUT_LOCAL
 LOCAL_DIR="${INPUT_LOCAL:-$DEFAULT_LOCAL_DIR}"
 
-echo "b) Backup  (Phone -> Local)"
-echo "r) Restore (Local -> Phone)"
+# Standalone Android copy: the tar's path under /home, mirrored locally.
+ANDROID_REL="${ANDROID_BACKUP#/home}"
+LOCAL_ANDROID_BACKUP="$LOCAL_DIR$ANDROID_REL"
+LOCAL_ANDROID_DIR="${LOCAL_ANDROID_BACKUP%/*}"
+REMOTE_ANDROID_BACKUP="$PHONE$ANDROID_REL"
+REMOTE_ANDROID_DIR="$PHONE${ANDROID_REL%/*}"
+
+# Show the local Android tars, newest first, and let the user pick one.
+select_android_backup() {
+  local -a candidates files
+  local f pick i size
+  shopt -s nullglob
+  candidates=("$LOCAL_ANDROID_DIR"/*.tar.zst)
+  shopt -u nullglob
+  if [ ${#candidates[@]} -eq 0 ]; then
+    echo "No local Android backup in $LOCAL_ANDROID_DIR; run an Android backup first."
+    return 1
+  fi
+  mapfile -t files < <(ls -1t -- "${candidates[@]}")
+  echo "Available Android backups in $LOCAL_ANDROID_DIR:"
+  i=1
+  for f in "${files[@]}"; do
+    size=$(du -h --apparent-size "$f" 2>/dev/null | cut -f1)
+    printf '  %d) %-48s %s\n' "$i" "${f##*/}" "$size"
+    i=$((i + 1))
+  done
+  read -r -p "Enter number [1]: " pick
+  pick=${pick:-1}
+  case $pick in
+    '' | *[!0-9]*) echo "Invalid selection."; return 1 ;;
+  esac
+  if [ "$pick" -lt 1 ] || [ "$pick" -gt ${#files[@]} ]; then
+    echo "Invalid selection."
+    return 1
+  fi
+  LOCAL_ANDROID_BACKUP="${files[$((10#$pick - 1))]}"
+  return 0
+}
+
+echo "b) Backup          (Phone -> Local)"
+echo "a) Android backup  (Phone -> Local, tar only)"
+echo "r) Restore         (Local -> Phone)"
+echo "s) Android restore (Local -> Phone, tar only)"
 read -p "Enter choice: " choice
 
 case $choice in
 b) MODE="BACKUP";  SRC="$PHONE";     DST="$LOCAL_DIR"; CMD=(sync --delete-excluded) ;;
+a) MODE="ANDROID BACKUP";  SRC="$REMOTE_ANDROID_BACKUP"; DST="$LOCAL_ANDROID_DIR"; CMD=(copy) ;;
 r) MODE="RESTORE"; SRC="$LOCAL_DIR"; DST="$PHONE";     CMD=(copy) ;;
+s) MODE="ANDROID RESTORE"; CMD=(copy) ;;
 *) echo "Invalid option. Exiting."; exit 1 ;;
 esac
+
+# The full restore uses the standard tar; an Android-only restore chooses one.
+RESTORE_REMOTE="$ANDROID_BACKUP"
+if [ "$MODE" = "ANDROID RESTORE" ]; then
+  select_android_backup || exit 1
+  SRC="$LOCAL_ANDROID_BACKUP"
+  DST="$REMOTE_ANDROID_DIR"
+  RESTORE_REMOTE="/home/$PHONE_USER/${LOCAL_ANDROID_BACKUP##*/}"
+fi
 
 echo "------------------------------------------------"
 echo "Action: $MODE over $LINK ($HOST)"
@@ -85,20 +139,28 @@ echo "------------------------------------------------"
 read -n 1 -r -s -p "Press any key to continue..."
 echo
 
-if [ "$MODE" = BACKUP ]; then
+if [ "$MODE" = BACKUP ] || [ "$MODE" = "ANDROID BACKUP" ]; then
   echo "Backing up Android to $ANDROID_BACKUP (Android stops while it runs)..."
   # droidloomctl never overwrites a file, so the previous backup goes first.
   ssh "$PHONE_USER@$HOST" "rm -f '$ANDROID_BACKUP' && droidloomctl backup '$ANDROID_BACKUP'" ||
-    echo "WARNING: the Android backup failed; carrying on with the home folder."
+    echo "WARNING: the Android backup failed; carrying on."
 fi
 
-mkdir -p "$LOCAL_DIR"
+case $MODE in
+  BACKUP|RESTORE)   mkdir -p "$LOCAL_DIR" ;;
+  "ANDROID BACKUP") mkdir -p "$LOCAL_ANDROID_DIR" ;;
+esac
 rclone "${CMD[@]}" -vP --transfers 8 "${RCLONE_FILTERS[@]}" "$SRC" "$DST"
 
-if [ "$MODE" = RESTORE ]; then
+RESTORE_ANDROID=""
+if [ "$MODE" = "ANDROID RESTORE" ]; then
+  RESTORE_ANDROID=1
+elif [ "$MODE" = RESTORE ]; then
   read -p "Also restore Android from $ANDROID_BACKUP? [y/N] " android
-  if [ "$android" = y ]; then
-    ssh "$PHONE_USER@$HOST" "droidloomctl restore '$ANDROID_BACKUP'"
-  fi
+  [ "$android" = y ] && RESTORE_ANDROID=1
+fi
+if [ -n "$RESTORE_ANDROID" ]; then
+  # droidloomctl restore needs root; -t lets sudo prompt on this terminal.
+  ssh -t "$PHONE_USER@$HOST" "sudo droidloomctl restore '$RESTORE_REMOTE'"
 fi
 echo "--- Finished $MODE $(date) ---"
