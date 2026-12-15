@@ -158,6 +158,19 @@ EOL
 }
 
 # SSHFS mount
+# describe an active (already mounted) filesystem at <path>. An installed
+# systemd automount also appears in the mount table, but as "autofs" while it
+# is idle and not usable yet, so that entry is filtered out.
+function active_mount_at {
+    findmnt -n -o TARGET,SOURCE,FSTYPE -M "$1" 2>/dev/null \
+        | grep -v '[[:space:]]autofs$' || true
+}
+
+# true when an automount (mounted or idle) is configured for <path>
+function has_automount_at {
+    findmnt -n -o FSTYPE -M "$1" 2>/dev/null | grep -qx autofs
+}
+
 function add_mount_sshfs {
     local local_path="$1"
     local user="$2"

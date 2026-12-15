@@ -422,6 +422,39 @@ function fedora_update_menu {
     esac
 }
 
+# run a command up to N times with a delay between attempts. Repo setup talks
+# to mirrors and COPR over the network, where one TLS hiccup should not abort
+# the whole script (every caller here is idempotent).
+function retry {
+    local attempts="${1}" delay="${2}" i
+    shift 2
+    for (( i = 1; i <= attempts; i++ )); do
+        "$@" && return 0
+        if (( i < attempts )); then
+            echo "retrying in ${delay}s (attempt ${i}/${attempts})..." >&2
+            sleep "${delay}"
+        fi
+    done
+    return 1
+}
+
+# Import an RPM GPG key from a URL. rpm's own URL helper gives up on a single
+# TLS hiccup, so fetch it with curl (which retries) and import the local file.
+# Callers warn and continue on failure instead of aborting repo setup.
+function import_gpg_key {
+    local url="${1}" tmp
+    tmp=$(mktemp) || return 1
+    if retry 3 3 curl -fsSL --connect-timeout 20 --max-time 60 "${url}" -o "${tmp}" \
+        && sudo rpm --import "${tmp}"; then
+        rm -f "${tmp}"
+        return 0
+    fi
+    rm -f "${tmp}"
+    echo "warning: could not import GPG key: ${url}" >&2
+    echo "warning: run 'sudo rpm --import ${url}' when the network is back" >&2
+    return 1
+}
+
 function install {
     local bin="${1}"
     shift
@@ -484,14 +517,14 @@ function install {
                     local repo="${item#copr:}"
                     local pkgname="${repo#*:}"
                     repo="${repo%%:*}"
-                    sudo ${bin} copr enable -y "${repo}"
+                    retry 3 3 sudo ${bin} copr enable -y "${repo}"
                     # Import the COPR repo's GPG key into the RPM database
                     local repo_file gpgkey
                     repo_file=$(find /etc/yum.repos.d -maxdepth 1 -name "_copr*${repo/\//:}*.repo" 2>/dev/null | head -1)
                     if [[ -f "${repo_file}" ]]; then
                         gpgkey=$(grep -E '^gpgkey=' "${repo_file}" | cut -d= -f2- | head -1)
                         if [[ -n "${gpgkey}" ]]; then
-                            sudo rpm --import "${gpgkey}"
+                            import_gpg_key "${gpgkey}" || true
                         fi
                     fi
                     sudo ${bin} install -y "${pkgname}"
@@ -503,14 +536,14 @@ function install {
                 if [[ "${bin}" == "dnf" ]]; then
                     local repo="${item#coprrepo:}"
                     repo="${repo%%:*}"
-                    sudo ${bin} copr enable -y "${repo}"
+                    retry 3 3 sudo ${bin} copr enable -y "${repo}"
                     # Import the COPR repo's GPG key into the RPM database
                     local repo_file gpgkey
                     repo_file=$(find /etc/yum.repos.d -maxdepth 1 -name "_copr*${repo/\//:}*.repo" 2>/dev/null | head -1)
                     if [[ -f "${repo_file}" ]]; then
                         gpgkey=$(grep -E '^gpgkey=' "${repo_file}" | cut -d= -f2- | head -1)
                         if [[ -n "${gpgkey}" ]]; then
-                            sudo rpm --import "${gpgkey}"
+                            import_gpg_key "${gpgkey}" || true
                         fi
                     fi
                 else
@@ -532,7 +565,7 @@ function install {
                 if [[ "${bin}" == "dnf" ]]; then
                     local fedora_ver
                     fedora_ver=$(rpm -E %fedora)
-                    sudo ${bin} install -y \
+                    retry 3 3 sudo ${bin} install -y \
                         https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm \
                         https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm
                     # Import RPM Fusion GPG keys for package verification
@@ -559,14 +592,14 @@ function install {
                         if [[ "${copr_repo}" == copr:* ]]; then
                             copr_repo="${copr_repo#copr:}"
                         fi
-                        sudo ${bin} copr enable -y "${copr_repo}"
+                        retry 3 3 sudo ${bin} copr enable -y "${copr_repo}"
                         # Import the COPR repo's GPG key into the RPM database
                         local repo_file gpgkey
                         repo_file=$(find /etc/yum.repos.d -maxdepth 1 -name "_copr*${copr_repo/\//:}*.repo" 2>/dev/null | head -1)
                         if [[ -f "${repo_file}" ]]; then
                             gpgkey=$(grep -E '^gpgkey=' "${repo_file}" | cut -d= -f2- | head -1)
                             if [[ -n "${gpgkey}" ]]; then
-                                sudo rpm --import "${gpgkey}"
+                                import_gpg_key "${gpgkey}" || true
                             fi
                         fi
                     else

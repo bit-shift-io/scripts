@@ -29,37 +29,50 @@ echo "Configuring repositories and keys..."
 
 
 
-echo "Enter sftp user (eg: admin):"
-read -r SFTP_USER
-
-echo "Enter sftp host (eg media.lan):"
-read -r SFTP_HOST
-
 # where the shared repo lives (sftp share gets mounted here)
 MOUNT_POINT="/srv/fedoraLocalRepo"
-SFTP_PATH="/home/$SFTP_USER/fedora"
+path_name="${MOUNT_POINT#/}"
+path_name="${path_name//\//-}"
 
-# ensure the ssh key the mount uses exists and is authorised on the remote box
-# (only asks for the password if the key isn't authorised yet)
-ensure_ssh_key "$SFTP_USER@$SFTP_HOST"
+# Reuse an existing mount instead of asking for the sftp details again: it may
+# be the sshfs mount from an earlier run, or an NFS/SMB share mounted by hand.
+# An installed systemd automount also shows up here, but as an "autofs" entry
+# that is configured rather than mounted, so it is handled separately.
+live_mount=$(active_mount_at "$MOUNT_POINT")
+
+if [[ -n "${live_mount}" ]]; then
+    echo "LAN repo mount already active:"
+    echo "  ${live_mount}"
+elif has_automount_at "$MOUNT_POINT"; then
+    echo "LAN repo automount is configured; mounting ${MOUNT_POINT}..."
+else
+    echo "Enter sftp user (eg: admin):"
+    read -r SFTP_USER
+
+    echo "Enter sftp host (eg media.lan):"
+    read -r SFTP_HOST
+
+    SFTP_PATH="/home/$SFTP_USER/fedora"
+
+    # ensure the ssh key the mount uses exists and is authorised on the remote
+    # box (only asks for the password if the key isn't authorised yet)
+    ensure_ssh_key "$SFTP_USER@$SFTP_HOST"
+
+    sudo mkdir -p "$MOUNT_POINT"
+
+    # reuse the sshfs module to create the mount + automount units
+    add_mount_sshfs "$MOUNT_POINT" "$SFTP_USER" "$SFTP_HOST" "$SFTP_PATH"
+fi
 
 # dnf5 native local plugin + createrepo_c (required for metadata generation)
 "$UTIL" -i python3-dnf-plugin-local
 "$UTIL" -i createrepo_c
 
-
-sudo mkdir -p "$MOUNT_POINT"
-
-# reuse the sshfs module to create the mount + automount units
-    add_mount_sshfs "$MOUNT_POINT" "$SFTP_USER" "$SFTP_HOST" "$SFTP_PATH"
-
-# trigger the automount and wait for the real sshfs mount (not the autofs stub)
+# trigger the automount and wait for a real mount (not the autofs stub)
 ls "$MOUNT_POINT" > /dev/null 2>&1 || true
-path_name="${MOUNT_POINT#/}"
-path_name="${path_name//\//-}"
 mounted=false
 for _ in {1..15}; do
-    if findmnt -n -t fuse.sshfs "$MOUNT_POINT" > /dev/null; then
+    if [[ -n "$(active_mount_at "$MOUNT_POINT")" ]]; then
         mounted=true
         break
     fi
@@ -70,6 +83,9 @@ if [[ "$mounted" != true ]]; then
     journalctl -u "$path_name.mount" --no-pager -n 5 || true
     exit 1
 fi
+
+mount_source=$(active_mount_at "$MOUNT_POINT" | head -1 | awk '{print $2}')
+echo "LAN repo ready: ${mount_source:-unknown} at ${MOUNT_POINT}"
 
 # seed repo metadata so the plugin repos are valid from first use,
 # otherwise dnf aborts with "Could not read a file:// file" until the
@@ -95,7 +111,7 @@ repodir_nogpgcheck = $MOUNT_POINT-nogpgcheck
 enabled = true
 EOL
 
-echo "fedora cache ready: $MOUNT_POINT -> $SFTP_USER@$SFTP_HOST:$SFTP_PATH"
+echo "fedora cache ready: $MOUNT_POINT -> ${mount_source:-unknown}"
 echo "test it with: sudo dnf install htop"
 echo "then check: ls $MOUNT_POINT && dnf repolist | grep _dnf_local"
 
