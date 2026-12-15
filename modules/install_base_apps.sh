@@ -4,10 +4,30 @@ source "$(dirname "${BASH_SOURCE[0]}")/../util.sh"
 
 # install software
 echo -e '\n\nInstalling packages...'
-"$UTIL" -i base-devel openssh libreoffice firefox keepassxc git rustup vulkan-drivers sshfs qbittorrent zed ffmpeg
+"$UTIL" -i base-devel openssh libreoffice firefox keepassxc git rustup vulkan-drivers sshfs qbittorrent
+
+# packages that pull from (or need) a third-party repo. These are opt-in
+# because enabling/using an extra repo can drag in package conflicts.
+# Default is No.
+#   zed    -> enables the pgdev/zed COPR on Fedora
+#   ffmpeg -> comes from RPM Fusion on Fedora
+confirm() {
+    local prompt="$1" reply=""
+    read -r -p "${prompt} [y/N] " reply || reply=""
+    [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+if confirm "Install zed (pgdev/zed COPR on Fedora)?"; then
+    "$UTIL" -i zed
+fi
+if confirm "Install ffmpeg (RPM Fusion on Fedora)?"; then
+    "$UTIL" -i ffmpeg
+fi
 
 # printer support
-"$UTIL" -i cups cups-pdf system-config-printer avahi
+"$UTIL" -i cups system-config-printer avahi
+# cups-pdf is in the AUR on Arch
+"$UTIL" -i cups-pdf
 sudo systemctl enable --now cups.service
 
 # enable ssh (sshd on arch/fedora, ssh on debian)

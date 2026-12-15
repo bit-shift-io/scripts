@@ -322,6 +322,11 @@ function install {
     local bin="${1}"
     shift
 
+    # dnf is run WITHOUT --allowerasing on purpose. That flag lets dnf erase
+    # already-installed packages to satisfy a request, which can remove parts
+    # of the desktop (Qt/KDE) and leave it failing to start. If a package really
+    # needs it (e.g. the ffmpeg-free -> ffmpeg swap on Fedora), add it back to
+    # just that one command rather than globally.
     for item in "$@"; do
         case "${item}" in
             skip:*)
@@ -352,7 +357,7 @@ function install {
                             sudo rpm --import "${gpgkey}"
                         fi
                     fi
-                    sudo ${bin} install -y --allowerasing "${pkgname}"
+                    sudo ${bin} install -y "${pkgname}"
                 else
                     echo "skip ${item}: COPR only"
                 fi
@@ -381,7 +386,7 @@ function install {
                     local rppkg="${rpurl##*:}"
                     rpurl="${rpurl%:*}"
                     sudo ${bin} config-manager addrepo --from-repofile="${rpurl}"
-                    sudo ${bin} install -y --allowerasing "${rppkg}"
+                    sudo ${bin} install -y "${rppkg}"
                 else
                     echo "skip ${item}: repo file only"
                 fi
@@ -390,7 +395,7 @@ function install {
                 if [[ "${bin}" == "dnf" ]]; then
                     local fedora_ver
                     fedora_ver=$(rpm -E %fedora)
-                    sudo ${bin} install -y --allowerasing \
+                    sudo ${bin} install -y \
                         https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm \
                         https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm
                     # Import RPM Fusion GPG keys for package verification
@@ -453,7 +458,7 @@ function install {
                         sudo ${bin} install -y "${item}"
                         ;;
                     'dnf')
-                        sudo ${bin} install -y --allowerasing "${item}"
+                        sudo ${bin} install -y "${item}"
                         ;;
                     *)
                         echo "unknown"
