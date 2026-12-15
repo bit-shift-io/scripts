@@ -12,11 +12,24 @@ if [[ "$CURRENT_DISTRO" != "fedora" ]]; then
 fi
 
 # allow shorter password
-sudo sed -i 's/^# minlen = 8/minlen = 1/' /etc/security/pwquality.conf
-echo "use passwd to set a new password..."
+read -rsp "Set a new password (press Enter to skip): " new_pass
+echo
 
-# fix hostname
-echo "use hostname to set a new hostname..."
+if [[ -n "$new_pass" ]]; then
+  echo "$USER:$new_pass" | sudo chpasswd
+  unset new_pass
+  echo "Password updated."
+else
+  echo "No password entered; skipping password change."
+fi
+
+# hostname
+read -rp "Enter a new hostname (press Enter to skip): " new_hostname
+if [[ -n "$new_hostname" ]]; then
+  sudo hostnamectl set-hostname "$new_hostname"
+else
+  echo "No hostname entered; leaving current hostname unchanged."
+fi
 
 # GPG keys and repos
 echo "Configuring repositories and keys..."
