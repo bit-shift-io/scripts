@@ -8,20 +8,16 @@ echo -e '\n\nInstalling packages...'
 
 # packages that pull from (or need) a third-party repo. These are opt-in
 # because enabling/using an extra repo can drag in package conflicts.
-# Default is No.
+# Default is No (confirm() lives in util.sh).
 #   zed    -> enables the pgdev/zed COPR on Fedora
-#   ffmpeg -> comes from RPM Fusion on Fedora
-confirm() {
-    local prompt="$1" reply=""
-    read -r -p "${prompt} [y/N] " reply || reply=""
-    [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]
-}
-
+#   ffmpeg -> comes from RPM Fusion on Fedora. It hard-conflicts with Fedora's
+#             ffmpeg-free libs, so it is installed with --allowerasing via the
+#             allowerasing: token (that removes the ffmpeg-free packages).
 if confirm "Install zed (pgdev/zed COPR on Fedora)?"; then
     "$UTIL" -i zed
 fi
-if confirm "Install ffmpeg (RPM Fusion on Fedora)?"; then
-    "$UTIL" -i ffmpeg
+if confirm "Install ffmpeg (RPM Fusion, replaces the ffmpeg-free libs)?"; then
+    "$UTIL" -i allowerasing:ffmpeg
 fi
 
 # printer support

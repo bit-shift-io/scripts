@@ -100,3 +100,10 @@ echo "test it with: sudo dnf install htop"
 echo "then check: ls $MOUNT_POINT && dnf repolist | grep _dnf_local"
 
 echo "fedora cache configured at $MOUNT_POINT"
+
+# A fresh ISO is still on the release-repo Qt/KDE build, and installing almost
+# any desktop app afterwards drags the whole Qt/KF6/Plasma stack forward while
+# the session is running (util.sh refuses to do that). So a full update is
+# recommended before installing apps, and the shared cache makes this the cheap
+# moment to do it.
+fedora_update_menu

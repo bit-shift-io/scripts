@@ -73,6 +73,10 @@ function detect_install_util {
 #   repofile:<url>:<pkg> -> add a repo from a .repo URL then install (fedora only)
 #   gpgkey:<url|path>    -> import a GPG key (fedora only)
 #   enablerepo:<name>    -> enable a repository by name (fedora only)
+#   allowerasing:<pkg>   -> install with dnf --allowerasing (fedora only).
+#                           Keep it on its own -i line; it lets dnf remove
+#                           installed packages, so only use it where a conflict
+#                           is expected (e.g. ffmpeg replacing ffmpeg-free).
 #   skip:<name>          -> not available on this distro
 function pkg {
     local d name
@@ -318,16 +322,149 @@ function main {
     esac
 }
 
+# A fresh Fedora ISO ships the release-repo Qt/KDE versions, while `updates`
+# usually already has a newer Qt minor. Installing an app that links the newer
+# Qt (keepassxc, libreoffice, qbittorrent, ...) then makes dnf replace the
+# running Qt/KF6/Plasma stack mid-session: QML errors, and a desktop that may
+# not come back. Rather than blocking every install on a stale system, dry-run
+# the actual transaction and only refuse when it would move the stack.
+# Prints the offending packages; set SKIP_KDE_UPDATE_CHECK=1 to bypass.
+function dnf_install_touches_kde {
+    command -v dnf > /dev/null 2>&1 || return 1
+
+    local out
+    out=$(dnf install --assumeno "$@" 2>/dev/null || true)
+    grep -E '^[[:space:]]+(qt6-|kf6-|plasma-|libplasma|kwin)' <<< "${out}"
+}
+
+# ask a yes/no question. default is "n" unless the second arg is "y".
+# EOF (piped / non-interactive) counts as No even when the default is yes.
+function confirm {
+    local prompt="${1}" default="${2:-n}" reply=""
+
+    if [[ "${default}" == "y" ]]; then
+        read -r -p "${prompt} [Y/n] " reply || { echo; return 1; }
+    else
+        read -r -p "${prompt} [y/N] " reply || reply=""
+    fi
+
+    if [[ -z "${reply}" ]]; then
+        [[ "${default}" == "y" ]]
+        return
+    fi
+    [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+# Count down, then the caller reboots. Gives the user a chance to cancel
+# (Ctrl+C) if they still have work open. REBOOT_DELAY=0 skips the wait.
+function reboot_countdown {
+    local secs="${1:-${REBOOT_DELAY:-15}}"
+    [[ "${secs}" -gt 0 ]] || return 0
+
+    echo "Rebooting in ${secs}s. Press Ctrl+C to cancel."
+    local i
+    for (( i = secs; i > 0; i-- )); do
+        printf '\r  %2ds ' "${i}"
+        sleep 1
+    done
+    printf '\n'
+}
+
+# Offer the post-install Fedora update. A fresh ISO is behind on Qt/KDE, and
+# installing apps before updating forces a partial stack upgrade mid-session
+# (see dnf_install_touches_kde). Runs after the LAN dnf cache is configured so
+# the download is cheap. Each update option reboots at the end, since the new
+# Qt/KDE stack only takes effect after a restart. EOF / no tty skips: never
+# upgrade or reboot unattended.
+function fedora_update_menu {
+    echo
+    echo "Recommended: do a full system update before installing any apps."
+    echo "  1) Update now, then reboot (dnf upgrade) [recommended]"
+    echo "  2) Download now, reboot, install during boot (dnf offline-upgrade)"
+    echo "  3) Skip for now (I will update manually)"
+
+    local offline_ok=false
+    dnf offline-upgrade --help > /dev/null 2>&1 && offline_ok=true
+    if [[ "${offline_ok}" != true ]]; then
+        echo "  (option 2 needs dnf5-plugins, which is not installed)"
+    fi
+
+    local choice=""
+    if ! read -r -p "Choice [1-3, default 1]: " choice; then
+        choice="3"
+    fi
+    [[ -z "${choice}" ]] && choice=1
+
+    case "${choice}" in
+        1)
+            sudo dnf upgrade --refresh -y
+            echo "Update finished. Rebooting to load the new Qt/KDE stack."
+            reboot_countdown
+            sudo reboot
+            ;;
+        2)
+            if [[ "${offline_ok}" == true ]]; then
+                sudo dnf offline-upgrade download -y
+                echo "Update staged. Rebooting; it installs during boot."
+                echo "Check the result after boot with: sudo dnf offline-upgrade log"
+                reboot_countdown
+                sudo dnf offline-upgrade reboot
+            else
+                echo "offline-upgrade unavailable; run 'sudo dnf upgrade' instead."
+            fi
+            ;;
+        3)
+            echo "Skipped. Run 'sudo dnf upgrade' before installing apps."
+            ;;
+        *)
+            echo "Unknown choice '${choice}': skipped. Run 'sudo dnf upgrade' before installing apps."
+            ;;
+    esac
+}
+
 function install {
     local bin="${1}"
     shift
 
-    # dnf is run WITHOUT --allowerasing on purpose. That flag lets dnf erase
-    # already-installed packages to satisfy a request, which can remove parts
-    # of the desktop (Qt/KDE) and leave it failing to start. If a package really
-    # needs it (e.g. the ffmpeg-free -> ffmpeg swap on Fedora), add it back to
-    # just that one command rather than globally.
+    # --allowerasing is never passed globally: it lets dnf erase any installed
+    # package to satisfy a request, which can strip the desktop. Opt in per
+    # package with the allowerasing:<pkg> token (see the token list in pkg()).
+    # Only ffmpeg needs it: RPM Fusion's ffmpeg hard-conflicts with Fedora's
+    # ffmpeg-free libs and cannot install without removing them.
+    local -a dnf_erase=()
+
+    # Refuse a transaction that would swap the Qt/KDE stack under a running
+    # desktop (see dnf_install_touches_kde). Repo plumbing is exempt so COPRs,
+    # keys and the RPM Fusion release RPMs still work on a stale system.
+    if [[ "${bin}" == "dnf" && "${SKIP_KDE_UPDATE_CHECK:-0}" != "1" ]]; then
+        local -a stack_check=()
+        local item
+        for item in "$@"; do
+            case "${item}" in
+                allowerasing:*) stack_check+=("${item#allowerasing:}") ;;
+                skip:*|aur:*|gpgkey:*|enablerepo:*|coprrepo:*|repofile:*|rpmfusion-fedora|curl-install:*) ;;
+                *) stack_check+=("${item}") ;;
+            esac
+        done
+        if (( ${#stack_check[@]} > 0 )); then
+            local stack
+            stack=$(dnf_install_touches_kde "${stack_check[@]}" || true)
+            if [[ -n "${stack}" ]]; then
+                echo "This install would replace the running Qt/KDE stack:" >&2
+                echo "${stack}" >&2
+                echo "Run 'sudo dnf upgrade --refresh -y', reboot, then re-run this." >&2
+                echo "(set SKIP_KDE_UPDATE_CHECK=1 to bypass)" >&2
+                return 1
+            fi
+        fi
+    fi
+
     for item in "$@"; do
+        if [[ "${bin}" == "dnf" && "${item}" == allowerasing:* ]]; then
+            dnf_erase=(--allowerasing)
+            item="${item#allowerasing:}"
+        fi
+
         case "${item}" in
             skip:*)
                 echo "skip ${item#skip:}: not available on $(distro)"
@@ -458,7 +595,7 @@ function install {
                         sudo ${bin} install -y "${item}"
                         ;;
                     'dnf')
-                        sudo ${bin} install -y "${item}"
+                        sudo ${bin} install -y "${dnf_erase[@]}" "${item}"
                         ;;
                     *)
                         echo "unknown"
