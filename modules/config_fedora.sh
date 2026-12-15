@@ -11,6 +11,13 @@ if [[ "$CURRENT_DISTRO" != "fedora" ]]; then
     exit 1
 fi
 
+# allow shorter password
+sudo sed -i 's/^# minlen = 8/minlen = 1/' /etc/security/pwquality.conf
+echo "use passwd to set a new password..."
+
+# fix hostname
+echo "use hostname to set a new hostname..."
+
 # GPG keys and repos
 echo "Configuring repositories and keys..."
 "$UTIL" -i rpmfusion-fedora
@@ -19,7 +26,12 @@ echo "Configuring repositories and keys..."
 # AMD GPU gui tool
 "$UTIL" -i enablerepo:ilyaz/LACT
 # steam
-"$UTIL" -i enablerepo:rpmfusion-nonfree-steam
+#"$UTIL" -i enablerepo:rpmfusion-nonfree-steam
+"$UTIL" -i enablerepo:rpmfusion-nonfree
+
+# Required for SSH client keys/auth, SSHFS mounts, and DNF5 local repo cache
+"$UTIL" -i openssh-clients
+"$UTIL" -i fuse-sshfs
 
 # fedora cache: one shared dnf download cache for the whole LAN.
 # python3-dnf-plugin-local saves every downloaded rpm into repodir and
@@ -67,6 +79,7 @@ fi
 # dnf5 native local plugin + createrepo_c (required for metadata generation)
 "$UTIL" -i python3-dnf-plugin-local
 "$UTIL" -i createrepo_c
+
 
 # trigger the automount and wait for a real mount (not the autofs stub)
 ls "$MOUNT_POINT" > /dev/null 2>&1 || true
