@@ -114,49 +114,40 @@ EOL
 echo "fedora cache ready: $MOUNT_POINT -> ${mount_source:-unknown}"
 echo "fedora cache configured at $MOUNT_POINT"
 
-
 # UPDATE system prompt
-#
 echo
 echo "Recommended: do a full system update before installing any apps."
-echo "  1) Download now, reboot, install during boot (dnf offline-upgrade)"
-echo "  2) Update now, then reboot (dnf upgrade) [recommended]"
+echo "  1) Download now, reboot, install during boot (dnf offline-upgrade) [default]"
+echo "  2) Update now, then reboot (dnf upgrade)"
 echo "  3) Skip for now (I will update manually)"
 
-local offline_ok=false
-dnf offline-upgrade --help > /dev/null 2>&1 && offline_ok=true
-if [[ "${offline_ok}" != true ]]; then
-    echo "  (option 2 needs dnf5-plugins, which is not installed)"
-fi
-
-local choice=""
-if ! read -r -p "Choice [1-3, default 1]: " choice; then
+choice=""
+if [[ -r /dev/tty ]]; then
+    read -r -p "Choice [1-3, default 1]: " choice < /dev/tty || choice="3"
+else
     choice="3"
 fi
-[[ -z "${choice}" ]] && choice=1
+choice="${choice:-1}"
 
 case "${choice}" in
+    1)
+        sudo dnf offline-upgrade download --refresh -y
+        if sudo dnf offline-upgrade status > /dev/null 2>&1; then
+            echo "Update staged. Rebooting; it installs during boot."
+            echo "Check the result after boot with: sudo dnf offline-upgrade log"
+            reboot_countdown
+            sudo dnf offline-upgrade reboot
+        else
+            echo "System is already up to date; nothing staged for reboot."
+        fi
+        ;;
     2)
         sudo dnf upgrade --refresh -y
         echo "Update finished. Rebooting to load the new Qt/KDE stack."
         reboot_countdown
         sudo reboot
         ;;
-    1)
-        if [[ "${offline_ok}" == true ]]; then
-            sudo dnf offline-upgrade download -y
-            echo "Update staged. Rebooting; it installs during boot."
-            echo "Check the result after boot with: sudo dnf offline-upgrade log"
-            reboot_countdown
-            sudo dnf offline-upgrade reboot
-        else
-            echo "offline-upgrade unavailable; run 'sudo dnf upgrade' instead."
-        fi
-        ;;
-    3)
-        echo "Skipped. Run 'sudo dnf upgrade' before installing apps."
-        ;;
     *)
-        echo "Unknown choice '${choice}': skipped. Run 'sudo dnf upgrade' before installing apps."
+        echo "Skipped (choice: '${choice}'). Run 'sudo dnf upgrade' before installing apps."
         ;;
 esac
