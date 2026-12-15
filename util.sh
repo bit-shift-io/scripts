@@ -568,9 +568,21 @@ function install {
                     retry 3 3 sudo ${bin} install -y \
                         https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm \
                         https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm
-                    # Import RPM Fusion GPG keys for package verification
-                    sudo rpm --import "/etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-${fedora_ver}"
-                    sudo rpm --import "/etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-${fedora_ver}"
+                    # Import RPM Fusion GPG keys for package verification. Ask
+                    # the installed package where its keys are: Fedora 45 moved
+                    # them from /etc/pki/rpm-gpg to /usr/share/pki/rpm-gpg.
+                    local key keyfile
+                    for key in free nonfree; do
+                        keyfile=$(rpm -ql "rpmfusion-${key}-release" 2>/dev/null \
+                            | grep -E "/RPM-GPG-KEY-rpmfusion-${key}-fedora-${fedora_ver}$" \
+                            | head -1 || true)
+                        if [[ -n "${keyfile}" ]]; then
+                            sudo rpm --import "${keyfile}" \
+                                || echo "warning: could not import ${keyfile}" >&2
+                        else
+                            echo "warning: RPM Fusion ${key} key not found for Fedora ${fedora_ver}" >&2
+                        fi
+                    done
                 else
                     echo "skip rpmfusion-fedora: dnf only"
                 fi
