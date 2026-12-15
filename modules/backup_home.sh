@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Define default locations
-LOCAL_HOME="/home/bronson"
+LOCAL_HOME="$HOME"
 DEFAULT_REMOTE_DIR="/mnt/media/2tb/BHome"
 
 # Filter Rules (Evaluated in strict top-to-bottom order)

@@ -370,57 +370,6 @@ function reboot_countdown {
     printf '\n'
 }
 
-# Offer the post-install Fedora update. A fresh ISO is behind on Qt/KDE, and
-# installing apps before updating forces a partial stack upgrade mid-session
-# (see dnf_install_touches_kde). Runs after the LAN dnf cache is configured so
-# the download is cheap. Each update option reboots at the end, since the new
-# Qt/KDE stack only takes effect after a restart. EOF / no tty skips: never
-# upgrade or reboot unattended.
-function fedora_update_menu {
-    echo
-    echo "Recommended: do a full system update before installing any apps."
-    echo "  1) Update now, then reboot (dnf upgrade) [recommended]"
-    echo "  2) Download now, reboot, install during boot (dnf offline-upgrade)"
-    echo "  3) Skip for now (I will update manually)"
-
-    local offline_ok=false
-    dnf offline-upgrade --help > /dev/null 2>&1 && offline_ok=true
-    if [[ "${offline_ok}" != true ]]; then
-        echo "  (option 2 needs dnf5-plugins, which is not installed)"
-    fi
-
-    local choice=""
-    if ! read -r -p "Choice [1-3, default 1]: " choice; then
-        choice="3"
-    fi
-    [[ -z "${choice}" ]] && choice=1
-
-    case "${choice}" in
-        1)
-            sudo dnf upgrade --refresh -y
-            echo "Update finished. Rebooting to load the new Qt/KDE stack."
-            reboot_countdown
-            sudo reboot
-            ;;
-        2)
-            if [[ "${offline_ok}" == true ]]; then
-                sudo dnf offline-upgrade download -y
-                echo "Update staged. Rebooting; it installs during boot."
-                echo "Check the result after boot with: sudo dnf offline-upgrade log"
-                reboot_countdown
-                sudo dnf offline-upgrade reboot
-            else
-                echo "offline-upgrade unavailable; run 'sudo dnf upgrade' instead."
-            fi
-            ;;
-        3)
-            echo "Skipped. Run 'sudo dnf upgrade' before installing apps."
-            ;;
-        *)
-            echo "Unknown choice '${choice}': skipped. Run 'sudo dnf upgrade' before installing apps."
-            ;;
-    esac
-}
 
 # run a command up to N times with a delay between attempts. Repo setup talks
 # to mirrors and COPR over the network, where one TLS hiccup should not abort
