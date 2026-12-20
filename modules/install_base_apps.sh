@@ -4,7 +4,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/../util.sh"
 
 # install software
 echo -e '\n\nInstalling packages...'
-"$UTIL" -i base-devel openssh libreoffice firefox keepassxc git rustup vulkan-drivers sshfs qbittorrent
+"$UTIL" -i base-devel openssh libreoffice firefox keepassxc git rustup vulkan-drivers sshfs qbittorrent PackageKit-command-not-found
+
+# Refresh PackageKit so command-not-found suggestions work immediately.
+if command -v pkcon > /dev/null 2>&1; then
+    echo "Refreshing PackageKit cache..."
+    pkcon refresh || echo "Warning: PackageKit refresh failed"
+fi
 
 # packages that pull from (or need) a third-party repo. These are opt-in
 # because enabling/using an extra repo can drag in package conflicts.

@@ -71,6 +71,8 @@ function detect_install_util {
 #   copr:<proj>:<pkg>    -> enable the COPR project then install (fedora only)
 #   coprrepo:<proj>:<pkg> -> enable the COPR project and import key only (fedora only)
 #   repofile:<url>:<pkg> -> add a repo from a .repo URL then install (fedora only)
+#   denialrepo:<pkg>     -> add Denial's signed repo then install (arch/fedora)
+#   droidloomrepo        -> add Droidloom's repo then install its packages (arch/fedora)
 #   gpgkey:<url|path>    -> import a GPG key (fedora only)
 #   enablerepo:<name>    -> enable a repository by name (fedora only)
 #   allowerasing:<pkg>   -> install with dnf --allowerasing (fedora only).
@@ -146,6 +148,14 @@ function pkg {
         arch:sourcegit)                        echo "aur:sourcegit-bin" ;;
         debian:sourcegit)                      echo "skip:sourcegit" ;;
         fedora:sourcegit)                      echo "repofile:https://codeberg.org/api/packages/yataro/rpm.repo:sourcegit" ;;
+
+        arch:denial)                           echo "denialrepo:denial" ;;
+        fedora:denial)                         echo "denialrepo:denial" ;;
+        *:denial)                              echo "skip:denial" ;;
+
+        arch:droidloom)                        echo "droidloomrepo" ;;
+        fedora:droidloom)                      echo "droidloomrepo" ;;
+        *:droidloom)                           echo "skip:droidloom" ;;
 
         arch:binder_linux-dkms)                echo "aur:binder_linux-dkms" ;;
         *:binder_linux-dkms)                   echo "skip:binder_linux-dkms" ;;
@@ -404,6 +414,156 @@ function import_gpg_key {
     return 1
 }
 
+# Download and fingerprint-check Denial's release signing key to <path>.
+function fetch_denial_key {
+    local key_file="${1}"
+    local key_url='https://packages.denialwm.org/denial-repo-key.asc'
+    local expected='AE4108FA5E91E26BE0EE331E0F5B3AD16E023091'
+    local actual
+
+    if ! retry 3 3 curl -fsSL --connect-timeout 20 --max-time 60 \
+        "${key_url}" -o "${key_file}"; then
+        echo "error: could not download the Denial signing key" >&2
+        return 1
+    fi
+
+    actual=$(gpg --batch --show-keys --with-colons --fingerprint "${key_file}" 2>/dev/null \
+        | awk -F: '$1 == "pub" { keys++ } $1 == "fpr" && fpr == "" { fpr = toupper($10) } END { if (keys == 1 && fpr != "") print fpr }')
+    if [[ "${actual}" != "${expected}" ]]; then
+        echo "error: unexpected Denial signing key: ${actual:-none}" >&2
+        return 1
+    fi
+}
+
+# Configure Denial's signed package repository, pinned to its release key.
+# See https://github.com/denialwm/denial for the upstream setup script.
+function add_denial_repo {
+    local key_file repo_file
+
+    key_file=$(mktemp) || return 1
+    if ! fetch_denial_key "${key_file}"; then
+        rm -f "${key_file}"
+        return 1
+    fi
+
+    case "$(distro)" in
+        arch)
+            sudo pacman-key --add "${key_file}" \
+                || { rm -f "${key_file}"; echo "error: could not add Denial signing key" >&2; return 1; }
+            sudo pacman-key --lsign-key 'AE4108FA5E91E26BE0EE331E0F5B3AD16E023091' \
+                || { rm -f "${key_file}"; echo "error: could not trust Denial signing key" >&2; return 1; }
+            if ! grep -q '^\[denial\]$' /etc/pacman.conf; then
+                if ! sudo tee -a /etc/pacman.conf > /dev/null <<'EOF'
+
+[denial]
+SigLevel = Required TrustedOnly
+Server = https://packages.denialwm.org/arch/$arch
+EOF
+                then
+                    rm -f "${key_file}"
+                    echo "error: could not add Denial repository to /etc/pacman.conf" >&2
+                    return 1
+                fi
+            fi
+            ;;
+        fedora)
+            repo_file=$(mktemp) || { rm -f "${key_file}"; return 1; }
+            cat > "${repo_file}" <<'EOF'
+[denial]
+name=Denial public beta
+baseurl=https://packages.denialwm.org/rpm/fedora/$releasever/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-denial
+skip_if_unavailable=0
+EOF
+            if ! sudo install -d -m 0755 /etc/pki/rpm-gpg /etc/yum.repos.d \
+                || ! sudo install -m 0644 "${key_file}" /etc/pki/rpm-gpg/RPM-GPG-KEY-denial \
+                || ! sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-denial \
+                || ! sudo install -m 0644 "${repo_file}" /etc/yum.repos.d/denial.repo; then
+                rm -f "${key_file}" "${repo_file}"
+                echo "error: could not configure the Denial repository" >&2
+                return 1
+            fi
+            rm -f "${repo_file}"
+            ;;
+        *)
+            rm -f "${key_file}"
+            echo "error: Denial repository is not supported on $(distro)" >&2
+            return 1
+            ;;
+    esac
+
+    rm -f "${key_file}"
+}
+
+# Configure Droidloom's package repository. The Arch packages are unsigned
+# over HTTPS; Fedora uses the same signed release key as Denial.
+# See https://github.com/denialwm/droidloom for the upstream setup script.
+function add_droidloom_repo {
+    local repo_file key_file
+
+    repo_file=$(mktemp) || return 1
+
+    case "$(distro)" in
+        arch)
+            cat > "${repo_file}" <<'EOF'
+[droidloom]
+# Droidloom currently publishes unsigned packages over HTTPS.
+SigLevel = Never
+Server = https://denialwm.github.io/droidloom/$arch
+CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
+EOF
+            if ! sudo install -m 0644 "${repo_file}" /etc/pacman.d/droidloom.conf; then
+                rm -f "${repo_file}"
+                echo "error: could not write /etc/pacman.d/droidloom.conf" >&2
+                return 1
+            fi
+            if ! grep -qxF 'Include = /etc/pacman.d/droidloom.conf' /etc/pacman.conf; then
+                if ! sudo cp -p /etc/pacman.conf /etc/pacman.conf.droidloom.bak \
+                    || ! printf '\nInclude = %s\n' /etc/pacman.d/droidloom.conf | sudo tee -a /etc/pacman.conf > /dev/null; then
+                    rm -f "${repo_file}"
+                    echo "error: could not add Droidloom include to /etc/pacman.conf" >&2
+                    return 1
+                fi
+            fi
+            ;;
+        fedora)
+            key_file=$(mktemp) || { rm -f "${repo_file}"; return 1; }
+            if ! fetch_denial_key "${key_file}"; then
+                rm -f "${key_file}" "${repo_file}"
+                return 1
+            fi
+            cat > "${repo_file}" <<'EOF'
+[droidloom]
+name=Droidloom
+baseurl=https://denialwm.github.io/droidloom/rpm/$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+EOF
+            if ! sudo install -d -m 0755 /etc/pki/rpm-gpg /etc/yum.repos.d \
+                || ! sudo install -m 0644 "${key_file}" /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom \
+                || ! sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom \
+                || ! sudo install -m 0644 "${repo_file}" /etc/yum.repos.d/droidloom.repo; then
+                rm -f "${key_file}" "${repo_file}"
+                echo "error: could not configure the Droidloom repository" >&2
+                return 1
+            fi
+            rm -f "${key_file}"
+            ;;
+        *)
+            rm -f "${repo_file}"
+            echo "error: Droidloom repository is not supported on $(distro)" >&2
+            return 1
+            ;;
+    esac
+
+    rm -f "${repo_file}"
+}
+
 function install {
     local bin="${1}"
     shift
@@ -424,7 +584,7 @@ function install {
         for item in "$@"; do
             case "${item}" in
                 allowerasing:*) stack_check+=("${item#allowerasing:}") ;;
-                skip:*|aur:*|gpgkey:*|enablerepo:*|coprrepo:*|repofile:*|rpmfusion-fedora|curl-install:*) ;;
+                skip:*|aur:*|gpgkey:*|enablerepo:*|coprrepo:*|repofile:*|denialrepo:*|droidloomrepo|rpmfusion-fedora|curl-install:*) ;;
                 *) stack_check+=("${item}") ;;
             esac
         done
@@ -509,6 +669,38 @@ function install {
                 else
                     echo "skip ${item}: repo file only"
                 fi
+                ;;
+            denialrepo:*)
+                local denial_pkg="${item#denialrepo:}"
+                case "${bin}" in
+                    dnf)
+                        add_denial_repo || return 1
+                        sudo ${bin} install -y "${denial_pkg}" || return 1
+                        ;;
+                    pacman|paru|yay)
+                        add_denial_repo || return 1
+                        sudo pacman -Sy --noconfirm --needed "${denial_pkg}" || return 1
+                        ;;
+                    *)
+                        echo "skip ${item}: Denial repo is not supported on $(distro)"
+                        ;;
+                esac
+                ;;
+            droidloomrepo)
+                local droidloom_pkgs=(droidloom-runtime droidloom-image)
+                case "${bin}" in
+                    dnf)
+                        add_droidloom_repo || return 1
+                        sudo ${bin} install --refresh -y "${droidloom_pkgs[@]}" || return 1
+                        ;;
+                    pacman|paru|yay)
+                        add_droidloom_repo || return 1
+                        sudo pacman -Syu --noconfirm --needed "${droidloom_pkgs[@]}" || return 1
+                        ;;
+                    *)
+                        echo "skip ${item}: Droidloom repo is not supported on $(distro)"
+                        ;;
+                esac
                 ;;
             rpmfusion-fedora)
                 if [[ "${bin}" == "dnf" ]]; then
@@ -638,6 +830,34 @@ function remove {
                 else
                     echo "skip ${item}: repo file only"
                 fi
+                ;;
+            denialrepo:*)
+                local denial_pkg="${item#denialrepo:}"
+                case "${bin}" in
+                    dnf)
+                        sudo ${bin} remove -y "${denial_pkg}" || return 1
+                        ;;
+                    pacman|paru|yay)
+                        sudo pacman -Rs --noconfirm "${denial_pkg}" || return 1
+                        ;;
+                    *)
+                        echo "skip ${item}: Denial repo is not supported on $(distro)"
+                        ;;
+                esac
+                ;;
+            droidloomrepo)
+                local droidloom_pkgs=(droidloom-runtime droidloom-image)
+                case "${bin}" in
+                    dnf)
+                        sudo ${bin} remove -y "${droidloom_pkgs[@]}" || return 1
+                        ;;
+                    pacman|paru|yay)
+                        sudo pacman -Rs --noconfirm "${droidloom_pkgs[@]}" || return 1
+                        ;;
+                    *)
+                        echo "skip ${item}: Droidloom repo is not supported on $(distro)"
+                        ;;
+                esac
                 ;;
             *)
                 case "${bin}" in
