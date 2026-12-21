@@ -2,7 +2,8 @@
 
 # Shared paths for all scripts that source this file
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# util.sh lives at the repo root (this is the scripts repo itself)
+ROOT_DIR="$SCRIPT_DIR"
 UTIL="$SCRIPT_DIR/util.sh"
 
 # Shared notification function - logs to console instead of using notify-send

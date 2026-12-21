@@ -56,8 +56,7 @@ echo "Configuring repositories and keys..."
 
 # where the shared repo lives (sftp share gets mounted here)
 MOUNT_POINT="/srv/fedoraLocalRepo"
-path_name="${MOUNT_POINT#/}"
-path_name="${path_name//\//-}"
+path_name=$(mount_unit_name "$MOUNT_POINT")
 
 # Reuse an existing mount instead of asking for the sftp details again: it may
 # be the sshfs mount from an earlier run, or an NFS/SMB share mounted by hand.

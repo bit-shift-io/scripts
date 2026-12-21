@@ -20,6 +20,46 @@ function ensure_ssh_key {
     fi
 }
 
+# Network mounts are only set up while a link is up. An idle systemd automount
+# is still a real entry in the mount table, and file managers (cosmic-files)
+# stat every entry when they start: offline, that stat blocks until the doomed
+# mount attempt times out and the app never gets to draw its window. The
+# dispatcher below removes the automounts when the link drops and re-creates
+# them when it comes back.
+NETWORK_MOUNT_LIST=/etc/systemd/network-mounts.list
+MOUNT_DISPATCHER=/etc/NetworkManager/dispatcher.d/50-network-mounts
+
+# systemd unit name for a mount point (/mnt/media -> mnt-media)
+function mount_unit_name {
+    systemd-escape --path "$1"
+}
+
+function install_network_mount_dispatcher {
+    # absolute path: util.sh defines an `install` shell function
+    sudo /usr/bin/install -D -m 755 "$ROOT_DIR/services/network-mounts.sh" "$MOUNT_DISPATCHER"
+    sudo touch "$NETWORK_MOUNT_LIST"
+    sudo chmod 644 "$NETWORK_MOUNT_LIST"
+}
+
+function register_network_mount {
+    local unit=$1
+    install_network_mount_dispatcher
+    if ! sudo grep -qxF "$unit" "$NETWORK_MOUNT_LIST"; then
+        echo "$unit" | sudo tee -a "$NETWORK_MOUNT_LIST" > /dev/null
+    fi
+}
+
+# Start the automount now, but do not enable it at boot: the dispatcher starts
+# it on the next link-up instead, so an offline boot has no network automount
+# in the mount table for file managers to trip over.
+function start_network_automount {
+    local unit=$1
+    sudo systemctl daemon-reload
+    sudo systemctl disable "$unit" > /dev/null 2>&1 || true
+    sudo systemctl start "$unit"
+    register_network_mount "$unit"
+}
+
 # SMB mount - interactive prompts + systemd units
 function add_mount_smb {
     local local_path="$1"
@@ -28,7 +68,7 @@ function add_mount_smb {
     local smb_password="$4"
     local use_current_user_ids="$5"
 
-    local smb_path_name=$(systemd-escape --path "$local_path")
+    local smb_path_name=$(mount_unit_name "$local_path")
     echo "Configuring: $local_path as $smb_path_name"
 
     local id_options=""
@@ -53,7 +93,8 @@ After=network-online.target
 What=$remote_path
 Where=$local_path
 Type=cifs
-TimeoutSec=10
+TimeoutSec=3
+ForceUnmount=true
 Options=uid=1000,gid=1000,forceuid,forcegid,credentials=/etc/samba/smbcreds,rw,file_mode=0755,dir_mode=0755,iocharset=utf8,_netdev
 
 [Install]
@@ -72,8 +113,7 @@ TimeoutIdleSec=600s
 WantedBy=multi-user.target
 EOL
 
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now "$smb_path_name.automount"
+    start_network_automount "$smb_path_name.automount"
 }
 
 # NFS mount
@@ -82,8 +122,7 @@ function add_mount_nfs {
     local host="$2"
     local remote_path="$3"
 
-    local path_name="${local_path#/}"
-    path_name="${path_name//\//-}"
+    local path_name=$(mount_unit_name "$local_path")
 
     echo "Creating systemd units for: $local_path as $path_name.mount"
 
@@ -98,7 +137,8 @@ What=$host:$remote_path
 Where=$local_path
 Type=nfs
 Options=_netdev,rw,soft,timeo=14,retrans=2,tcp,exec,nconnect=8,vers=4.2
-TimeoutSec=10
+TimeoutSec=3
+ForceUnmount=true
 
 [Install]
 WantedBy=multi-user.target
@@ -117,8 +157,7 @@ WantedBy=multi-user.target
 EOL
 
     sudo systemctl daemon-reload
-    sudo systemctl enable "$path_name".automount
-    sudo systemctl restart "$path_name".automount
+    start_network_automount "$path_name.automount"
 }
 
 # Mount by label
@@ -180,8 +219,7 @@ function add_mount_sshfs {
     local uid=$(id -u)
     local gid=$(id -g)
 
-    local path_name="${local_path////-}"
-    path_name="${path_name:1:${#path_name}}"
+    local path_name=$(mount_unit_name "$local_path")
     echo "Mounting: $local_path as $path_name"
 
     sudo tee /etc/systemd/system/$path_name.mount > /dev/null << EOL
@@ -193,8 +231,9 @@ Before=remote-fs.target
 What=$user@$host:$remote_path
 Where=$local_path
 Type=fuse.sshfs
-Options=_netdev,rw,nosuid,allow_other,uid=$uid,gid=$gid,default_permissions,follow_symlinks,idmap=user,reconnect,ServerAliveInterval=15,identityfile=$HOME/.ssh/id_ed25519,IdentitiesOnly=yes,UserKnownHostsFile=$HOME/.ssh/known_hosts,StrictHostKeyChecking=accept-new
-TimeoutSec=30
+Options=_netdev,rw,nosuid,allow_other,uid=$uid,gid=$gid,default_permissions,follow_symlinks,idmap=user,reconnect,ServerAliveInterval=15,ConnectTimeout=5,identityfile=$HOME/.ssh/id_ed25519,IdentitiesOnly=yes,UserKnownHostsFile=$HOME/.ssh/known_hosts,StrictHostKeyChecking=accept-new
+TimeoutSec=10
+ForceUnmount=true
 
 [Install]
 WantedBy=remote-fs.target
@@ -214,8 +253,7 @@ WantedBy=multi-user.target
 EOL
 
     sudo systemctl daemon-reload
-    sudo systemctl enable $path_name.automount
-    sudo systemctl restart $path_name.automount
+    start_network_automount "$path_name.automount"
 }
 
 # USB auto-mount enable
@@ -273,6 +311,7 @@ function main {
         n) NFS mount
         l) Mount by label
         f) SSHFS mount
+        g) Gate existing network mounts (offline-safe)
         u) USB auto-mount enable
         d) USB auto-mount disable
 
@@ -284,6 +323,7 @@ function main {
             n) fn_nfs ;;
             l) fn_label ;;
             f) fn_sshfs ;;
+            g) fn_gate_existing ;;
             u) fn_usb_enable ;;
             d) fn_usb_disable ;;
             *) exit 0 ;;
@@ -342,6 +382,43 @@ function fn_sshfs {
     echo "--- Current Automounts ---"
     systemctl list-units --type=automount
     systemctl list-units --type=mount
+}
+
+# Adopt network automounts installed before the dispatcher existed: register
+# them and stop them being set up at boot, so an offline boot has no automount
+# in the mount table.
+function fn_gate_existing {
+    local found=false
+    local unit_dir=${SYSTEMD_UNIT_DIR:-/etc/systemd/system}
+    local unit_file unit mount_file
+    local -a gated=()
+    for unit_file in "$unit_dir"/*.automount; do
+        [[ -e "$unit_file" ]] || continue
+        unit=$(basename "$unit_file")
+        mount_file="${unit_file%.automount}.mount"
+        [[ -r "$mount_file" ]] || continue
+        grep -qE '^Type=(nfs|cifs|fuse\.sshfs)$' "$mount_file" || continue
+        echo "gating: $unit"
+        sudo systemctl disable "$unit" > /dev/null 2>&1 || true
+        register_network_mount "$unit"
+        gated+=("$unit")
+        found=true
+    done
+    if [[ "$found" != true ]]; then
+        echo "network automounts found: none in $unit_dir"
+        return 0
+    fi
+    sudo systemctl daemon-reload
+    # already offline: drop the live automounts now instead of waiting for the
+    # next link-down event
+    if command -v nmcli > /dev/null 2>&1; then
+        local devices
+        if devices=$(nmcli -t -f DEVICE,STATE device status 2> /dev/null) \
+                && ! grep -qE '^[^:]+:connected$' <<< "$devices"; then
+            sudo systemctl stop --no-block "${gated[@]}"
+        fi
+    fi
+    echo "network automounts now follow the link state (dispatcher installed)"
 }
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
