@@ -1,38 +1,52 @@
 #!/usr/bin/env bash
 
-# Allow KDE connect through the firewall on Catchy
+# Open local service ports to the LAN only, using firewalld (Fedora) or ufw (CachyOS)
 #
+# KDE Connect on CachyOS:
 # https://www.reddit.com/r/cachyos/comments/1rta90c/kde_connect_phone_and_laptop_not_connecting/
-#
-#
-# KDE Connect
-sudo ufw allow 1714:1764/udp
-sudo ufw allow 1714:1764/tcp
 
-# Node red home
-sudo ufw allow 1880/tcp
+set -euo pipefail
 
-# Pacoloco
-sudo ufw allow 9129/tcp
+# Override for another network: LAN=10.0.0.0/24 ./config_firewall.sh
+LAN="${LAN:-192.168.1.0/24}"
 
-# ssh
-sudo ufw allow ssh
+PORTS=(
+    1714-1764/udp # KDE Connect
+    1714-1764/tcp # KDE Connect
+    1880/tcp      # Node red home
+    9129/tcp      # Pacoloco
+    22/tcp        # ssh
+    8080/tcp      # llama-server
+    4096/tcp      # opencode serve
+    49374/tcp     # opencode background service
+    8000/tcp      # ttyd terminal
+    3000/tcp      # krust
+    2000/tcp      # tally
+)
 
-# llama-server
-sudo ufw allow 8080/tcp
-
-# opencode server
-sudo ufw allow 4096/tcp
-
-# ttyd terminal
-sudo ufw allow 8000/tcp
-
-# krust
-sudo ufw allow 3000/tcp
-
-# tally
-sudo ufw allow 2000/tcp
-
-sudo ufw reload
+if systemctl is-active --quiet firewalld; then
+    add=()
+    remove=()
+    for port in "${PORTS[@]}"; do
+        add+=("--add-rich-rule=rule family=\"ipv4\" source address=\"$LAN\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept")
+        remove+=("--remove-port=$port") # open-to-anyone rules from earlier runs
+    done
+    sudo firewall-cmd --permanent "${add[@]}"
+    sudo firewall-cmd --permanent "${remove[@]}"
+    sudo firewall-cmd --permanent --remove-service=ssh # on by default in Fedora, open to anyone
+    sudo firewall-cmd --reload
+elif command -v ufw >/dev/null; then
+    for port in "${PORTS[@]}"; do
+        number=${port%/*}
+        number=${number/-/:} # ufw writes ranges as 1714:1764
+        sudo ufw allow from "$LAN" to any port "$number" proto "${port#*/}"
+        sudo ufw delete allow "$number/${port#*/}" # open-to-anyone rule from earlier runs
+    done
+    sudo ufw delete allow ssh # open-to-anyone rule from earlier runs
+    sudo ufw reload
+else
+    echo "No supported firewall: firewalld is not running and ufw is not installed" >&2
+    exit 1
+fi
 
 echo "Done!"
