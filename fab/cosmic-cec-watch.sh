@@ -24,14 +24,31 @@ if ! id -nG "$USER" | grep -qw dialout; then
 fi
 
 is_inhibited() {
-  # 1. Check systemd/logind idle inhibitors (Firefox acquires this during video playback)
-  if systemd-inhibit --list --no-legend 2>/dev/null | awk '{print $5}' | grep -qw "idle"; then
+  # 1. Check systemd/logind idle inhibitors without relying on fragile column numbers
+  if systemd-inhibit --list --no-legend 2>/dev/null | grep -Eq '(^|[[:space:]])idle([[:space:]]|:|$)'; then
     return 0
   fi
 
-  # 2. Check if PipeWire/PulseAudio is actively outputting audio
+  # 2. Check PipeWire natively via wpctl (standard on Fedora) for active audio streams
+  if command -v wpctl >/dev/null 2>&1; then
+    if wpctl status 2>/dev/null | grep -q '\[active\]'; then
+      return 0
+    fi
+  fi
+
+  # 3. Fallback: Check PulseAudio / pipewire-pulse via pactl
   if command -v pactl >/dev/null 2>&1; then
     if pactl list sink-inputs short 2>/dev/null | grep -q "RUNNING"; then
+      return 0
+    fi
+  fi
+
+  # 4. Check D-Bus ScreenSaver / GNOME / FreeDesktop session inhibitors
+  if command -v gdbus >/dev/null 2>&1; then
+    if gdbus call --session \
+      --dest org.freedesktop.ScreenSaver \
+      --object-path /org/freedesktop/ScreenSaver \
+      --method org.freedesktop.ScreenSaver.GetActive 2>/dev/null | grep -q "true"; then
       return 0
     fi
   fi
