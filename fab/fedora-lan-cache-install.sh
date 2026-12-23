@@ -87,12 +87,24 @@ echo ""
 common_steps() {
     echo "  - Turn on dnf keepcache ($KEEPCACHE_CONF)"
     echo "  - Install $SYNC_SCRIPT and a dnf action that runs it after each transaction"
+    echo "    (copies new downloads to the cache, deletes cached packages older than $prune_days days)"
     echo "  - Add the repo $REPO_FILE (preferred, skipped when unreachable)"
+}
+
+# every machine cleans the shared cache after its transactions, so use the
+# same number on all of them (the smallest one wins)
+ask_prune_days() {
+    prune_days=$(ask "Delete cached packages older than how many days (same on every machine)" "180")
+    if ! [[ "$prune_days" =~ ^[0-9]+$ ]]; then
+        echo "Expected a number of days, got '$prune_days'." >&2
+        exit 1
+    fi
 }
 
 if [[ "$role" == "server" ]]; then
     repo_owner=$(ask "User that owns the cache folder (clients log in as this user)" "$(id -un)")
     repo_dir=$(ask "Folder to store the packages in" "/home/$repo_owner/fedora")
+    ask_prune_days
     echo ""
     echo "This will:"
     echo "  - Install libdnf5-plugin-actions, createrepo_c, acl and openssh-server"
@@ -104,6 +116,7 @@ else
     server_user=$(ask "Server user" "$DEFAULT_SERVER_USER")
     server_host=$(ask "Server hostname" "$DEFAULT_SERVER_HOST")
     repo_dir=$(ask "Cache folder on the server" "/home/$server_user/fedora")
+    ask_prune_days
     echo ""
     echo "This will:"
     echo "  - Install libdnf5-plugin-actions, createrepo_c, openssh-clients and fuse-sshfs"
@@ -149,6 +162,16 @@ if [[ "$role" == "server" ]]; then
     fi
     sudo mkdir -p "$(dirname "$MOUNT_POINT")"
     sudo ln -sfn "$repo_dir" "$MOUNT_POINT"
+
+    # weekly timer from an earlier version of this script; cleanup now runs
+    # in the dnf action instead
+    if [[ -f /etc/systemd/system/fedora-lan-cache-prune.timer ]]; then
+        echo "==> Removing old weekly cleanup timer..."
+        sudo systemctl disable --now fedora-lan-cache-prune.timer 2> /dev/null || true
+        sudo rm -f /etc/systemd/system/fedora-lan-cache-prune.{timer,service} \
+            /usr/local/bin/fedora-lan-cache-prune
+        sudo systemctl daemon-reload
+    fi
 else
     echo "==> Installing packages..."
     sudo dnf install -y libdnf5-plugin-actions createrepo_c openssh-clients fuse-sshfs
@@ -228,12 +251,40 @@ EOL
 echo "==> Installing $SYNC_SCRIPT..."
 sudo tee "$SYNC_SCRIPT" > /dev/null << 'EOL'
 #!/bin/bash
-# Moves rpms dnf downloaded into the shared LAN cache and refreshes its
-# metadata. Run by the dnf5 actions plugin after each transaction. Never fails
-# the transaction: if the cache is unreachable the rpms stay in dnf's cache and
-# are moved next time.
+# Moves rpms dnf downloaded into the shared LAN cache, deletes cached rpms
+# older than PRUNE_DAYS, and refreshes the metadata. Run by the dnf5 actions
+# plugin after each transaction. Never fails the transaction: if the cache is
+# unreachable the rpms stay in dnf's cache and are moved next time.
 REPO="/srv/fedoraLocalRepo/repo"
 CACHE="/var/cache/libdnf5"
+PRUNE_DAYS=__PRUNE_DAYS__
+
+REPO_FILE="/etc/yum.repos.d/lan-cache.repo"
+
+# Write the repo file. Runs first, and works offline, so the key list stays
+# current. gpgkey lists every signing key installed on this machine (they come
+# from the normal repos' own key packages), so the cache trusts exactly what
+# the normal repos trust. cost: preferred over the mirrors (default 1000) when
+# both have a package; not priority, which would hide newer versions in the
+# normal repos. excludepkgs: packages that install keys or repo files always
+# come from their own repo.
+keys=""
+for key in /etc/pki/rpm-gpg/RPM-GPG-KEY-*; do
+    [[ -f "$key" ]] && keys+="file://$key "
+done
+cat > "$REPO_FILE.tmp" << REPOEOF
+[lan-cache]
+name=LAN package cache
+baseurl=file://$REPO
+enabled=1
+gpgcheck=1
+gpgkey=${keys% }
+excludepkgs=*-release *-release-* *-gpg-keys
+cost=100
+skip_if_unavailable=True
+metadata_expire=60
+REPOEOF
+mv "$REPO_FILE.tmp" "$REPO_FILE"
 
 # a stale sshfs mount can hang; give up quickly when away from home
 timeout 15 test -w "$REPO/repodata" 2> /dev/null || exit 0
@@ -246,9 +297,18 @@ for rpm in "$CACHE"/*/packages/*.rpm; do
         moved=1
     fi
 done
-[[ "$moved" == 1 ]] && timeout 300 createrepo_c --update --quiet "$REPO" || true
+
+# age = time in the cache (the copy sets a fresh mtime). Deleting one still in
+# use is harmless: the next machine that needs it downloads and caches it again.
+deleted=$(timeout 60 find "$REPO" -maxdepth 1 -name '*.rpm' -type f \
+    -mtime +"$PRUNE_DAYS" -print -delete 2> /dev/null | wc -l)
+
+if [[ "$moved" == 1 || "$deleted" -gt 0 ]]; then
+    timeout 300 createrepo_c --update --quiet "$REPO" || true
+fi
 exit 0
 EOL
+sudo sed -i "s/__PRUNE_DAYS__/$prune_days/" "$SYNC_SCRIPT"
 sudo chmod 755 "$SYNC_SCRIPT"
 
 echo "==> Adding dnf action..."
@@ -259,20 +319,13 @@ post_transaction::::$SYNC_SCRIPT
 EOL
 
 echo "==> Adding repo $REPO_FILE..."
-# cost: preferred over the mirrors (default 1000) when both have a package.
-# Not priority: that would hide newer versions in the normal repos.
-# gpgcheck: the rpms keep their original signatures, checked against the keys
-# dnf has already imported for the normal repos.
-sudo tee "$REPO_FILE" > /dev/null << EOL
-[lan-cache]
-name=LAN package cache ($MOUNT_POINT)
-baseurl=file://$REPO
-enabled=1
-gpgcheck=1
-cost=100
-skip_if_unavailable=True
-metadata_expire=60
-EOL
+# the sync script writes the repo file (it refreshes the signing key list on
+# every run); run it once now to create it
+sudo "$SYNC_SCRIPT"
+if [[ ! -f "$REPO_FILE" ]]; then
+    echo "Error: $REPO_FILE was not created." >&2
+    exit 1
+fi
 
 echo ""
 echo "=============================================="
