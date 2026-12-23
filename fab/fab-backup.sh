@@ -16,10 +16,16 @@ DEST_DIR_1="/run/media/server/offsite/backups/fabian" # external hdd backup
 cd rsync-time-backup
 
 sudo tee fabian_backup_excludes.txt > /dev/null << EOL
-+ /Fabian/
 + /.config/
++ /.config/mozilla/
+- /.config/*
+- /.local/state/syncthing/index-*
 + /.local/
-+ /.mozilla/
++ /.local/state/
++ /.local/state/syncthing/
+- /.local/state/*
+- /.local/*
++ /Fabian/
 + /Melissa/
 + /Pictures/
 + /Docker/
