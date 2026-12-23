@@ -1,13 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/../util.sh"
 
 CEC_TARGET="${CEC_TARGET:-0}"
 SCRIPT_PATH="$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/cosmic-cec-watch.sh")"
 
 
 echo "installing..."
-"$UTIL" -i swayidle libcec
+sudo dnf install -y swayidle libcec
 
 # Serial access to the Pulse-Eight adapter (/dev/ttyACM*).
 # Done here so the service itself never needs sudo.
