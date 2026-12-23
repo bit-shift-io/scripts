@@ -24,33 +24,26 @@ if ! id -nG "$USER" | grep -qw dialout; then
 fi
 
 is_inhibited() {
-  # 1. Check systemd/logind idle inhibitors without relying on fragile column numbers
-  if systemd-inhibit --list --no-legend 2>/dev/null | grep -Eq '(^|[[:space:]])idle([[:space:]]|:|$)'; then
-    return 0
-  fi
-
-  # 2. Check PipeWire natively via wpctl (standard on Fedora) for active audio streams
+  # 1. Check PipeWire natively via wpctl for active audio streams (catches Firefox playback)
   if command -v wpctl >/dev/null 2>&1; then
     if wpctl status 2>/dev/null | grep -q '\[active\]'; then
+      echo "Active PipeWire audio stream detected."
       return 0
     fi
   fi
 
-  # 3. Fallback: Check PulseAudio / pipewire-pulse via pactl
+  # 2. Fallback: Check PulseAudio / pipewire-pulse via pactl
   if command -v pactl >/dev/null 2>&1; then
     if pactl list sink-inputs short 2>/dev/null | grep -q "RUNNING"; then
+      echo "Active PulseAudio stream detected."
       return 0
     fi
   fi
 
-  # 4. Check D-Bus ScreenSaver / GNOME / FreeDesktop session inhibitors
-  if command -v gdbus >/dev/null 2>&1; then
-    if gdbus call --session \
-      --dest org.freedesktop.ScreenSaver \
-      --object-path /org/freedesktop/ScreenSaver \
-      --method org.freedesktop.ScreenSaver.GetActive 2>/dev/null | grep -q "true"; then
-      return 0
-    fi
+  # 3. Check systemd/logind idle inhibitors (used by other media players/apps)
+  if systemd-inhibit --list --no-legend 2>/dev/null | grep -Eq '(^|[[:space:]])idle([[:space:]]|:|$)'; then
+    echo "Active systemd idle inhibitor detected."
+    return 0
   fi
 
   return 1
@@ -65,7 +58,7 @@ if [[ "${1:-}" == "--action" ]]; then
       trap 'rm -f "$PID_FILE"' EXIT
 
       while is_inhibited; do
-        echo "Idle inhibited (Firefox/audio active); checking again in 60s..."
+        echo "Keeping TV on; checking again in 60s..."
         sleep 60
       done
 
