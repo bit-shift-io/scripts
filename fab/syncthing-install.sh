@@ -45,3 +45,9 @@ systemctl --user enable syncthing.service
 systemctl --user start syncthing.service
 
 echo "Complete"
+echo ""
+echo "NOTE: If Syncthing was previously installed on this server, restore its state"
+echo "from backup into ~/.local/state/syncthing/ (stop the service first):"
+echo "  systemctl --user stop syncthing.service"
+echo "  # restore backup into ~/.local/state/syncthing/"
+echo "  systemctl --user start syncthing.service"
