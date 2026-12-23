@@ -115,8 +115,34 @@ RestartSec=2
 WantedBy=multi-user.target
 EOL
 
+# Separate oneshot so it fires once per boot/shutdown, not every time the listener restarts.
+# KEY_POWER is a toggle; if the remote config has discrete on/off codes, use those instead.
+ON_CODE=KEY_POWER; OFF_CODE=KEY_POWER
+if grep -qw KEY_POWERON "$REMOTE_DEST"; then ON_CODE=KEY_POWERON; fi
+if grep -qw KEY_POWEROFF "$REMOTE_DEST"; then OFF_CODE=KEY_POWEROFF; fi
+echo "creating boot/shutdown service (boot: ${ON_CODE}, shutdown: ${OFF_CODE})..."
+sudo tee /etc/systemd/system/tv-power-boot.service > /dev/null << EOL
+[Unit]
+Description=Turn Samsung TV on at boot and off at shutdown
+# Ordered after lircd, so at shutdown this stops (sending OFF) before lircd does.
+After=lircd.service
+Wants=lircd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Give lircd a moment to open the IR device.
+ExecStartPre=/usr/bin/sleep 2
+ExecStart=/usr/bin/irsend SEND_ONCE ${REMOTE_NAME} ${ON_CODE}
+ExecStop=/usr/bin/irsend SEND_ONCE ${REMOTE_NAME} ${OFF_CODE}
+
+[Install]
+WantedBy=multi-user.target
+EOL
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now tv-power-key.service
+sudo systemctl enable tv-power-boot.service
 
 echo "testing: sending KEY_POWER once (TV should toggle)..."
 irsend SEND_ONCE "$REMOTE_NAME" KEY_POWER || echo "Note: test send failed, check the IR blaster is plugged in (ls /dev/lirc*)."
