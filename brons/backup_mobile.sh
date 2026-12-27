@@ -2,6 +2,9 @@
 # Back up (or restore) the phone's /home over SSH.
 # USB is used when the phone answers over a USB network link, otherwise Wi-Fi.
 
+# rclone does the copying; install it on Fedora if missing.
+command -v rclone >/dev/null || sudo dnf install -y rclone
+
 WIFI_HOST="${PHONE_WIFI_HOST:-GooglePixel5a}"
 PHONE_DIR="/home"
 DEFAULT_LOCAL_DIR="$HOME/backups/pixel5a-home"
