@@ -1,21 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODULES_DIR="$SCRIPT_DIR"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# run a script given as <folder>/<name>[.sh] or just <name>[.sh]
 run_module() {
-    local name="$1"
-    local mod="$MODULES_DIR/$name"
-    if [[ -f "$mod" ]]; then
-        bash "$mod"
-    else
-        echo "module not found: $name" >&2
-        return 1
-    fi
+    local name="$1" mod
+    for mod in "$ROOT_DIR/$name" "$ROOT_DIR/$name.sh" "$ROOT_DIR"/*/"$name" "$ROOT_DIR"/*/"$name.sh"; do
+        if [[ -f "$mod" ]]; then
+            bash "$mod"
+            return
+        fi
+    done
+    echo "module not found: $name" >&2
+    return 1
 }
 
-# pass args: each arg is a module filename to run directly
+# pass args: each arg is a script to run directly
 if [[ $# -ne 0 ]]; then
     for var in "$@"; do
         run_module "$var"
@@ -23,14 +24,10 @@ if [[ $# -ne 0 ]]; then
     exit 0
 fi
 
-shopt -s nullglob
-mods=( "$MODULES_DIR"/*.sh )
-shopt -u nullglob
-
+# scripts live in <folder>/<type>_<name>.sh, sorted by folder then name
 filtered=()
-for m in "${mods[@]}"; do
-    [[ "$(basename "$m")" == "scripts.sh" ]] && continue
-    filtered+=("$m")
+for m in "$ROOT_DIR"/*/*.sh; do
+    [[ -f "$m" ]] && filtered+=("$m")
 done
 
 cols="$(tput cols 2>/dev/null || echo 120)"
@@ -38,6 +35,7 @@ cols="$(tput cols 2>/dev/null || echo 120)"
 while true; do
     echo
     n=1
+    current_folder=""
     current_group=""
     items=()
     print_group() {
@@ -46,15 +44,23 @@ while true; do
     }
     for m in "${filtered[@]}"; do
         name="$(basename "$m" .sh)"
+        folder="$(basename "$(dirname "$m")")"
         group="${name%%_*}"
-        if [[ "$group" != "$current_group" ]]; then
+        [[ "$group" == "$name" ]] && group="other"
+        if [[ "$folder" != "$current_folder" || "$group" != "$current_group" ]]; then
             [[ -n "$current_group" ]] && print_group
+            if [[ "$folder" != "$current_folder" ]]; then
+                echo
+                echo "=== $folder ==="
+                current_folder="$folder"
+            fi
             echo
             echo "$group"
             echo "-------------------"
             current_group="$group"
         fi
         display="${name#*_}"
+        [[ "$group" == "other" ]] && display="$name"
         display="${display//_/ }"
         items+=("$(printf "%2d) %s" "$n" "$display")")
         n=$((n+1))
@@ -79,9 +85,9 @@ while true; do
             if (( idx >= 0 && idx < ${#filtered[@]} )); then
                 mod="${filtered[$idx]}"
                 if bash "$mod"; then
-                    echo "done: $(basename "$mod")"
+                    echo "done: ${mod#"$ROOT_DIR"/}"
                 else
-                    echo "failed: $(basename "$mod") (exit $?)"
+                    echo "failed: ${mod#"$ROOT_DIR"/}"
                 fi
             else
                 echo "invalid number"
