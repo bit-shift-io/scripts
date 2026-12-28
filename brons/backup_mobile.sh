@@ -19,6 +19,7 @@ RCLONE_FILTERS=(
   --filter "- **/__pycache__/**"
   --filter "- **/.rustup/**"
   --filter "- **/.pub-cache/**"
+  --filter "- **/.cargo/**"
 )
 
 # The phone's address on a USB network link (a phone in USB gadget mode
