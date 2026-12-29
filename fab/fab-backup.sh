@@ -28,9 +28,11 @@ sudo tee fabian_backup_excludes.txt > /dev/null << EOL
 + /Fabian/
 + /Melissa/
 + /Pictures/
-+ /Docker/
-+ /Containers/
+# onebee zigbee data: device pairings, network key, gate log (not in git)
 + /Projects/
++ /Projects/onebee/
++ /Projects/onebee/data/
++ /Projects/onebee/data/**
 + /factorio/
 - /*
 EOL
