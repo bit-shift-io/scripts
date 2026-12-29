@@ -5,15 +5,27 @@
 # 2) mkdir -p -- "/run/media/server/backup/backup" ; touch "/run/media/server/backup/backup/backup.marker"
 # 3) then you can run this script to perform a backup
 
-# if [ ! -d "/rsync-time-backup/" ]; then
-#     echo "Downloading rsync-time-backup...."
-#     git clone https://github.com/laurent22/rsync-time-backup
-# fi
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RTB_DIR="$SCRIPT_DIR/rsync-time-backup"
+
+if [ ! -d "$RTB_DIR" ]; then
+    if ! command -v git > /dev/null; then
+        echo "git is required to download rsync-time-backup. Install it with: sudo dnf install git" >&2
+        exit 1
+    fi
+    echo "Downloading rsync-time-backup...."
+    git clone https://github.com/laurent22/rsync-time-backup "$RTB_DIR"
+elif [ ! -x "$RTB_DIR/rsync_tmbackup.sh" ]; then
+    echo "$RTB_DIR exists but has no rsync_tmbackup.sh. Delete it and run this script again." >&2
+    exit 1
+fi
 
 
 DEST_DIR_1="/run/media/server/offsite/backups/fabian" # external hdd backup
 
-cd rsync-time-backup
+cd "$RTB_DIR"
 
 sudo tee fabian_backup_excludes.txt > /dev/null << EOL
 + /.config/
