@@ -1,33 +1,37 @@
 #!/bin/bash
 #
-# To setup your hard drive as a backup:
-# 1) make a directory called backup on your backup drive, which should also be labelled 'backup' and mounted at: /run/media/server/backup
-# 2) mkdir -p -- "/run/media/server/backup/backup" ; touch "/run/media/server/backup/backup/backup.marker"
-# 3) then you can run this script to perform a backup
+# Mirror backup of $HOME to an external drive.
+#
+#   $DEST_DIR/current   full mirror of the latest backup
+#   $DEST_DIR/previous  old versions of files that the latest run changed or deleted
+#
+# Setup: label the external drive 'offsite' so it mounts at /run/media/server/offsite
 
-set -e
+set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RTB_DIR="$SCRIPT_DIR/rsync-time-backup"
+MOUNT_POINT="/run/media/server/offsite"
+DEST_DIR="$MOUNT_POINT/backups/fabian"
 
-if [ ! -d "$RTB_DIR" ]; then
-    if ! command -v git > /dev/null; then
-        echo "git is required to download rsync-time-backup. Install it with: sudo dnf install git" >&2
-        exit 1
-    fi
-    echo "Downloading rsync-time-backup...."
-    git clone https://github.com/laurent22/rsync-time-backup "$RTB_DIR"
-elif [ ! -x "$RTB_DIR/rsync_tmbackup.sh" ]; then
-    echo "$RTB_DIR exists but has no rsync_tmbackup.sh. Delete it and run this script again." >&2
+if ! command -v rsync > /dev/null; then
+    echo "Installing rsync...."
+    sudo dnf install -y rsync
+fi
+
+# Refuse to run unless the drive is really mounted, otherwise we'd fill up the root filesystem
+if ! mountpoint -q "$MOUNT_POINT"; then
+    echo "Backup drive is not mounted at '$MOUNT_POINT'." >&2
     exit 1
 fi
 
+FILTER_FILE="$(mktemp)"
+trap 'rm -f "$FILTER_FILE"' EXIT
 
-DEST_DIR_1="/run/media/server/offsite/backups/fabian" # external hdd backup
-
-cd "$RTB_DIR"
-
-sudo tee fabian_backup_excludes.txt > /dev/null << EOL
+cat > "$FILTER_FILE" << 'EOL'
+# dev/build junk anywhere
+- node_modules/
+- .venv/
+- target/
+- __pycache__/
 + /.config/
 + /.config/mozilla/
 - /.config/*
@@ -49,7 +53,16 @@ sudo tee fabian_backup_excludes.txt > /dev/null << EOL
 - /*
 EOL
 
-echo "Performing external backup up from '$HOME' to '$DEST_DIR_1'...."
-./rsync_tmbackup.sh $HOME $DEST_DIR_1 fabian_backup_excludes.txt --dry-run
+mkdir -p "$DEST_DIR/current"
+
+echo "Clearing previous backup's changed files...."
+rm -rf -- "$DEST_DIR/previous"
+
+echo "Backing up '$HOME' to '$DEST_DIR/current'...."
+rsync -a --delete --delete-excluded \
+    --backup --backup-dir="$DEST_DIR/previous" \
+    --filter="merge $FILTER_FILE" \
+    --info=progress2 \
+    "$HOME/" "$DEST_DIR/current/"
 
 echo "Backup complete."
