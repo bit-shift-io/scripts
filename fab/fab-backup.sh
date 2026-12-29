@@ -45,13 +45,30 @@ cat > "$FILTER_FILE" << 'EOL'
 + /Melissa/
 + /Pictures/
 # onebee zigbee data: device pairings, network key, gate log (not in git)
+# only Projects/onebee/data is backed up; the parent dirs must be included so rsync can reach it
 + /Projects/
 + /Projects/onebee/
 + /Projects/onebee/data/
 + /Projects/onebee/data/**
+- /Projects/onebee/*
+- /Projects/*
 + /factorio/
 - /*
 EOL
+
+cat << EOM
+This will back up '$HOME' to '$DEST_DIR/current'.
+
+'$DEST_DIR/previous' currently holds the old versions of files that the last
+backup changed or deleted. It will be DELETED now, then filled with the files
+that this run changes or deletes.
+
+EOM
+read -r -p "Continue? [y/N] " answer
+if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+    echo "Backup cancelled."
+    exit 0
+fi
 
 mkdir -p "$DEST_DIR/current"
 
